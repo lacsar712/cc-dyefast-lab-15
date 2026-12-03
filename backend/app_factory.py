@@ -79,7 +79,7 @@ def _user(req: falcon.Request, resp: falcon.Response) -> dict[str, Any]:
     if not u:
         _json(resp, {"detail": "未登录"}, 401)
         resp.complete = True
-        raise falcon.HTTPStatus(falcon.HTTP_401, description="未登录")
+        raise falcon.HTTPStatus(falcon.HTTP_401)
     return u
 
 
@@ -88,7 +88,7 @@ def _write_user(req: falcon.Request, resp: falcon.Response) -> dict[str, Any]:
     if not can_write(u.get("role", "")):
         _json(resp, {"detail": "观察员只读"}, 403)
         resp.complete = True
-        raise falcon.HTTPStatus(falcon.HTTP_403, description="观察员只读")
+        raise falcon.HTTPStatus(falcon.HTTP_403)
     return u
 
 
@@ -235,6 +235,19 @@ class StatusResource:
         _json(resp, {"ok": True, "item": item})
 
 
+class SealResource:
+    """出厂色卡封样专用口：强制三项牢度齐套 + 同批唯一 + 旁锁串行。"""
+
+    def on_post(self, req: falcon.Request, resp: falcon.Response, item_id: str) -> None:
+        u = _write_user(req, resp)
+        try:
+            item = card_svc.seal_card(int(item_id), u["username"])
+        except (ValueError, RuntimeError) as exc:
+            _json(resp, {"detail": str(exc)}, 400)
+            return
+        _json(resp, {"ok": True, "item": item})
+
+
 def create_app() -> falcon.App:
     app = falcon.App()
     page = PageResource()
@@ -256,6 +269,7 @@ def create_app() -> falcon.App:
         app.add_route(f"/api/{name}", crud)
         app.add_route(f"/api/{name}/search", crud)
         app.add_route(f"/api/{name}/{{item_id}}/status", StatusResource(svc))
+    app.add_route("/api/cards/{item_id}/seal", SealResource())
     # Falcon 3.1 无 path 转换器；静态目录直接挂到前端根（css/js）
     app.add_static_route("/static", str(FRONTEND.resolve()))
     return app

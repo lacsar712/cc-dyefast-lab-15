@@ -55,6 +55,52 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
     return item
 
 
+def _formal_sealed_count(conn, lot_no: str) -> int:
+    return int(conn.execute(
+        "SELECT COUNT(*) AS c FROM shade_card WHERE lot_no=? AND status='已封样'",
+        (lot_no,),
+    ).fetchone()["c"])
+
+
+def seal_card(item_id: int, actor: str) -> dict[str, Any]:
+    """封样唯一入口：择定工程形态后，联读员确认封样。
+
+    强制顺序：皂洗旁锁串行同批封样 → 三项牢度齐套门禁（缺一即拒回刷）→
+    同批已封样唯一（不得双写）→ 原子转「已封样」。
+    拒回不改任何测态、不增正式列，拒因留在 dye_gate 联读条。
+    """
+    from services import wash_svc
+    from services import dye_gate
+    from services.policy import transition_note, validate_status
+
+    validate_status("shade_card", "已封样")
+    old = get_item(item_id)
+    if not old:
+        raise ValueError("记录不存在")
+    if old.get("status") == "已封样":
+        raise ValueError("该色卡已封样，禁止重复封样")
+    lot_no = str(old.get("lot_no") or "")
+
+    with wash_svc.lot_seal_lock(lot_no, actor):
+        # 锁内复查，避免两请求在锁外同时通过门禁
+        gate = dye_gate.triad_fastness_gate(lot_no)
+        if not gate["ok"]:
+            raise ValueError("三项牢度未齐，禁封色卡：" + "；".join(gate["blockers"]))
+        with connect() as conn:
+            if _formal_sealed_count(conn, lot_no) > 0:
+                raise ValueError(f"批号 {lot_no} 已有正式已封样色卡，同批不得双写")
+            conn.execute(
+                "UPDATE shade_card SET status=?, updated_at=? WHERE id=?",
+                ("已封样", now_iso(), item_id),
+            )
+            conn.commit()
+    audit("shade_card", item_id, "seal", transition_note("shade_card", str(old.get("status")), "已封样"), actor)
+    item = get_item(item_id)
+    if not item:
+        raise ValueError("记录不存在")
+    return item
+
+
 def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
     if not status:
         raise ValueError("状态不能为空")
@@ -63,6 +109,9 @@ def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
     old = get_item(item_id)
     if not old:
         raise ValueError("记录不存在")
+    # 封样只能走 seal_card：三项未齐禁封、同批唯一、旁锁串行，通用状态口不得绕过。
+    if status == "已封样" and old.get("status") != "已封样":
+        return seal_card(item_id, actor)
     with connect() as conn:
         conn.execute(
             "UPDATE shade_card SET status=?, updated_at=? WHERE id=?",

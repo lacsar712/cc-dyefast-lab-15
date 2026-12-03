@@ -31,7 +31,19 @@ def latest_grade(lot_no: str):
     return _one("SELECT * FROM delta_grade WHERE lot_no=? ORDER BY id DESC LIMIT 1", (lot_no,))
 
 def latest_card(lot_no: str):
-    return _one("SELECT * FROM shade_card WHERE lot_no=? ORDER BY id DESC LIMIT 1", (lot_no,))
+    """联读册正式引用：只认三项齐套后被选对外的已封样卡。
+
+    草稿色卡、以及三项未齐时混入表内的偷封影子，一律不得作为正式卡引用，
+    草稿与已封样不得并列。
+    """
+    row = _one(
+        "SELECT * FROM shade_card WHERE lot_no=? AND status='已封样'"
+        " ORDER BY id DESC LIMIT 1",
+        (lot_no,),
+    )
+    if row and not can_seal_card(lot_no)["ok"]:
+        return None
+    return row
 
 def cloth_ready(lot_no: str) -> bool:
     c = latest_cloth(lot_no)
@@ -101,6 +113,24 @@ def explain_blockers(lot_no: str) -> list[str]:
         reasons.append("色差档为退染")
     return reasons
 
+def triad_fastness_gate(lot_no: str) -> dict[str, Any]:
+    """三项牢度未齐禁封色卡的专用门禁（皂洗/摩擦/日晒缺一即拒）。"""
+    bundle = fastness_bundle(lot_no)
+    blockers: list[str] = []
+    for name, row, ok_word in (
+        ("皂洗", latest_wash(lot_no), "达标"),
+        ("摩擦", latest_rub(lot_no), "达标"),
+        ("日晒", latest_light(lot_no), "达标"),
+    ):
+        if not row:
+            blockers.append(f"尚无{name}牢度")
+        elif row.get("status") == "未测":
+            blockers.append(f"{name}牢度未测")
+        elif row.get("status") != ok_word:
+            blockers.append(f"{name}牢度未达标")
+    return {"ok": not blockers, "blockers": blockers, "fastness": bundle}
+
+
 def can_seal_card(lot_no: str) -> dict[str, Any]:
     blockers = explain_blockers(lot_no)
     return {"ok": not blockers, "blockers": blockers, "lot_no": lot_no}
@@ -135,7 +165,8 @@ def lab_overview() -> dict[str, Any]:
         fail_wash = int(conn.execute("SELECT COUNT(*) AS c FROM wash_fast WHERE status='未达标'").fetchone()["c"])
         draft_cards = int(conn.execute("SELECT COUNT(*) AS c FROM shade_card WHERE status='草稿色卡'").fetchone()["c"])
         reject = int(conn.execute("SELECT COUNT(*) AS c FROM delta_grade WHERE rank='退染'").fetchone()["c"])
-    risky = [{"lot_no": x["lot_no"], "blockers": explain_blockers(x["lot_no"])} for x in lots[:15] if explain_blockers(x["lot_no"])]
+    # 联读屏与总览条同源：所有在管批都要参与风险核算，不得按列表截断漏批。
+    risky = [{"lot_no": x["lot_no"], "blockers": explain_blockers(x["lot_no"])} for x in lots if explain_blockers(x["lot_no"])]
     return {
         "lots": lots,
         "pending_pad": pending_pad,

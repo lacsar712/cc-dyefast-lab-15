@@ -39,8 +39,11 @@ def test_policy_card_status(tmp_path, monkeypatch):
     ensure_db(); seed_data()
     assert "seal_gates" in policy_bundle()
     validate_status("shade_card", "草稿色卡")
+    # 封样须在齐套且无已封样卡的批号上做首封；同批双封为新门禁所禁。
+    from conftest import build_sealable_lot
+    lot = build_sealable_lot()
     item = card_svc.create_item(
-        {"card_no": "SC-TEST-9", "lot_no": "LOT-靛蓝07", "grade_no": "DG-01", "status": "草稿色卡"},
+        {"card_no": "SC-TEST-9", "lot_no": lot, "grade_no": "DG-R1", "status": "草稿色卡"},
         "tester",
     )
     assert card_svc.update_status(item["id"], "已封样", "tester")["status"] == "已封样"

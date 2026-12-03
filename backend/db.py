@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 DATA_DIR = Path(os.environ.get("DYEFAST_DATA", "/data"))
-DB_PATH = DATA_DIR / "dyefast.sqlite3"
+DB_FILENAME = "dyefast.sqlite3"
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS cloth_lot (
@@ -114,6 +114,11 @@ CREATE TABLE IF NOT EXISTS audit_trail (
     actor TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS card_seal_lock (
+    lot_no TEXT PRIMARY KEY,
+    holder TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 """
 
 BUSINESS_TABLES = (
@@ -121,20 +126,31 @@ BUSINESS_TABLES = (
     "light_fast", "delta_grade", "shade_card",
 )
 
+def _db_path() -> Path:
+    # 惰性解析，保证测试在 import 后 monkeypatch DYEFAST_DATA 仍生效。
+    return Path(os.environ.get("DYEFAST_DATA", str(DATA_DIR))) / DB_FILENAME
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 def ensure_db() -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(DB_PATH) as conn:
+    path = _db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(path) as conn:
         conn.executescript(SCHEMA_SQL)
         conn.commit()
 
 @contextmanager
 def connect() -> Iterator[sqlite3.Connection]:
     ensure_db()
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(_db_path(), timeout=15.0)
     conn.row_factory = sqlite3.Row
+    # WAL + busy handler：多线程抢封样时写事务排队，避免 database is locked。
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=15000")
+    except sqlite3.DatabaseError:
+        pass
     try:
         yield conn
     finally:
@@ -169,7 +185,7 @@ def recent_audit(limit: int = 30) -> list[dict[str, Any]]:
 def health_snapshot() -> dict[str, Any]:
     return {
         "ok": True,
-        "db": str(DB_PATH),
+        "db": str(_db_path()),
         "counts": {t: count_table(t) for t in BUSINESS_TABLES},
         "hist": {t: table_status_histogram(t) for t in BUSINESS_TABLES},
         "chain": "cloth→recipe→pad→wash/rub/light→grade→card",

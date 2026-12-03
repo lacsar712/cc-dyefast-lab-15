@@ -2,9 +2,36 @@
 """色牢度染厂台 · 皂洗牢度（纺织印染主链，非冷链/坞检/矿样同骨）。"""
 from __future__ import annotations
 
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Iterator
 
 from db import audit, connect, now_iso
+
+
+@contextmanager
+def lot_seal_lock(lot_no: str, holder: str) -> Iterator[None]:
+    """皂洗旁锁：同一坯布批号的封样动作串行化。
+
+    锁记录落在正式库 card_seal_lock 表（进程/线程互斥），不是旁路账册：
+    它只承载互斥语义，不复制任何色牢度或色卡数据。
+    同批第二把锁立即 RuntimeError 拒回；持锁期间抛错亦保证释放。
+    """
+    if not lot_no:
+        raise ValueError("lot_no不能为空")
+    with connect() as conn:
+        try:
+            conn.execute(
+                "INSERT INTO card_seal_lock(lot_no, holder, created_at) VALUES (?,?,?)",
+                (lot_no, holder or "system", now_iso()),
+            )
+            conn.commit()
+        except Exception as exc:  # sqlite3.IntegrityError 等
+            raise RuntimeError(f"批号 {lot_no} 封样锁已被占用，禁止并发封样") from exc
+        try:
+            yield
+        finally:
+            conn.execute("DELETE FROM card_seal_lock WHERE lot_no=?", (lot_no,))
+            conn.commit()
 
 
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
